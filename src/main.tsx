@@ -2803,6 +2803,56 @@ function ProductDeleteModal({
   );
 }
 
+type CheckoutSubmissionOptions = {
+  input: SaleInput;
+  createSale: (input: SaleInput) => Promise<unknown>;
+  onSaved: () => Promise<void>;
+  setCart: (cart: Record<number, number>) => void;
+  setError: (error: string) => void;
+  setNotice: (notice: string) => void;
+  setBusy: (busy: boolean) => void;
+  submissionRef: { current: boolean };
+  recordedRef: { current: boolean };
+};
+
+async function persistCheckoutSale({
+  input,
+  createSale,
+  onSaved,
+  setCart,
+  setError,
+  setNotice,
+  setBusy,
+  submissionRef,
+  recordedRef,
+}: CheckoutSubmissionOptions): Promise<void> {
+  if (submissionRef.current || recordedRef.current) return;
+  submissionRef.current = true;
+  setBusy(true);
+  setError('');
+  setNotice('');
+  try {
+    await createSale(input);
+  } catch (cause) {
+    setError(userFacingError(cause, 'No se pudo guardar la venta.'));
+    submissionRef.current = false;
+    setBusy(false);
+    return;
+  }
+  recordedRef.current = true;
+  setCart({});
+  try {
+    await onSaved();
+  } catch {
+    setNotice(
+      'La venta quedó guardada, pero no se pudieron actualizar los datos. No vuelvas a enviarla; podés continuar y revisar Historial cuando la actualización vuelva a funcionar.',
+    );
+  } finally {
+    submissionRef.current = false;
+    setBusy(false);
+  }
+}
+
 function Checkout({ products, onSaved }: { products: Product[]; onSaved: () => Promise<void> }) {
   const [cart, setCart] = useState<Record<number, number>>({});
   const [payment, setPayment] = useState<'cash' | 'card'>('cash');
@@ -2811,13 +2861,22 @@ function Checkout({ products, onSaved }: { products: Product[]; onSaved: () => P
   const [notes, setNotes] = useState('');
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const submissionRef = useRef(false);
+  const recordedSaleRef = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = products.filter((p) => cart[p.id]);
   const total = selected.reduce((sum, p) => sum + p.price_cents * (cart[p.id] || 0), 0);
   const change = Math.max(0, Math.round(Number(received || 0)) - total);
-  const add = (p: Product, delta: number) =>
+  const add = (p: Product, delta: number) => {
+    if (submissionRef.current) return;
+    if (recordedSaleRef.current) {
+      recordedSaleRef.current = false;
+      setNotice('');
+    }
     setCart((c) => ({ ...c, [p.id]: Math.max(0, Math.min(p.stock, (c[p.id] || 0) + delta)) }));
+  };
   const filteredProducts = products.filter((p) =>
     `${p.name} ${p.description}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
   );
@@ -2838,35 +2897,38 @@ function Checkout({ products, onSaved }: { products: Product[]; onSaved: () => P
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [filteredProducts]);
   const submit = async () => {
-    if (busy) return;
+    if (submissionRef.current || recordedSaleRef.current) return;
     setError('');
+    setNotice('');
     if (!selected.length) return setError('Agregá al menos un producto.');
     if (payment === 'cash' && Number(received) < total)
       return setError('El efectivo recibido no alcanza para cubrir el total.');
-    setBusy(true);
-    try {
-      const input: SaleInput = {
-        totalCents: total,
-        paymentMethod: payment,
-        amountReceivedCents: payment === 'cash' ? Number(received) : total,
-        changeCents: payment === 'cash' ? change : 0,
-        customerName: customerName.trim() || undefined,
-        notes: notes.trim() || undefined,
-        items: selected.map((p) => ({
-          productId: p.id,
-          productName: p.name,
-          quantity: cart[p.id],
-          unitPriceCents: p.price_cents,
-          subtotalCents: p.price_cents * cart[p.id],
-        })),
-      };
-      await window.salesApi.sales.create(input);
-      await onSaved();
-    } catch (e) {
-      setError(userFacingError(e, 'No se pudo guardar la venta.'));
-    } finally {
-      setBusy(false);
-    }
+    const input: SaleInput = {
+      totalCents: total,
+      paymentMethod: payment,
+      amountReceivedCents: payment === 'cash' ? Number(received) : total,
+      changeCents: payment === 'cash' ? change : 0,
+      customerName: customerName.trim() || undefined,
+      notes: notes.trim() || undefined,
+      items: selected.map((p) => ({
+        productId: p.id,
+        productName: p.name,
+        quantity: cart[p.id],
+        unitPriceCents: p.price_cents,
+        subtotalCents: p.price_cents * cart[p.id],
+      })),
+    };
+    await persistCheckoutSale({
+      input,
+      createSale: (saleInput) => window.salesApi.sales.create(saleInput),
+      onSaved,
+      setCart,
+      setError,
+      setNotice,
+      setBusy,
+      submissionRef,
+      recordedRef: recordedSaleRef,
+    });
   };
   return (
     <div className="checkout-layout">
@@ -2987,7 +3049,8 @@ function Checkout({ products, onSaved }: { products: Product[]; onSaved: () => P
           </label>
           </div>
         )}
-        {error && <p className="form-error">{error}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {notice && <p className="success-message" role="status">{notice}</p>}
         <div className="checkout-section-label">Confirmación</div>
         <button className="primary-button full-button" disabled={!selected.length || busy} onClick={() => void submit()}>
           {busy ? 'Guardando venta…' : 'Confirmar venta'}

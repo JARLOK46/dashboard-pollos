@@ -882,6 +882,22 @@ function createSale(input, reservationOrderId = null) {
   return getSale(Number(create));
 }
 
+function createCheckoutSale(input, actorEmail) {
+  const database = getDatabase();
+  return database.transaction(() => {
+    const sale = createSale(input);
+    recordAudit(
+      'sale.create',
+      'sale',
+      sale.id,
+      { paymentMethod: sale.payment_method, totalCents: sale.total_cents },
+      actorEmail,
+    );
+    // Keep the readback inside the transaction so it cannot fail after committing the sale.
+    return getSale(sale.id);
+  })();
+}
+
 function listDiningTables() {
   const database = getDatabase();
   return database.prepare(`
@@ -1785,6 +1801,7 @@ module.exports = {
   listInventoryMovements,
   closeDatabase,
   createSale,
+  createCheckoutSale,
   listDiningTables,
   getTableOrder,
   saveTableOrder,
