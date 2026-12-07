@@ -56,7 +56,7 @@ test('Gemini makes one fixed POST and returns visible JSON proposal text only', 
       calls.push(args);
       return {
         ok: true,
-        json: async () => ({
+        text: async () => JSON.stringify({
           candidates: [
             { content: { parts: [
               { text: proposal.slice(0, 30) },
@@ -100,7 +100,7 @@ for (const model of ['openai/gpt-oss-20b', 'openai/gpt-oss-120b']) {
         calls.push(args);
         return {
           ok: true,
-          json: async () => ({ choices: [
+          text: async () => JSON.stringify({ choices: [
             { message: { content: proposal } },
             { message: { content: privateBody } },
           ] }),
@@ -190,17 +190,34 @@ for (const input of [gemini, groq]) {
           { candidates: [{ content: { parts: [{ text: input.apiKey }] } }] }]
       : [{ choices: [{ message: { content: [] } }] }, { choices: [{ message: { content: ' ' } }] },
           { choices: [{ message: { content: input.apiKey } }] }];
-    for (const json of [
-      async () => { throw new SyntaxError(`${privateBody} ${input.apiKey}`); },
-      ...[null, { error: { message: privateBody } }, ...payloads].map((payload) => async () => payload),
+    for (const body of [
+      `${privateBody} ${input.apiKey}`,
+      ...[null, { error: { message: privateBody } }, ...payloads].map((payload) => JSON.stringify(payload)),
     ]) {
       let calls = 0;
-      await rejectsSafely(requestAiText({ ...input, fetchImpl: async () => { calls += 1; return { ok: true, json }; } }),
+      await rejectsSafely(requestAiText({ ...input, fetchImpl: async () => { calls += 1; return new Response(body); } }),
         'INVALID_RESPONSE', 'El proveedor de IA devolvió una respuesta inválida.');
       assert.equal(calls, 1);
     }
   });
 }
+
+test('sanitizes a successful HTTP response stream failure as NETWORK_ERROR', async () => {
+  const signal = new AbortController().signal;
+  const response = new Response(new ReadableStream({
+    pull(controller) {
+      controller.error(new Error(`${privateBody} ${geminiKey}`));
+    },
+  }), { status: 200 });
+  let calls = 0;
+  await rejectsSafely(requestAiText({
+    ...gemini,
+    signal,
+    fetchImpl: async () => { calls += 1; return response; },
+  }), 'NETWORK_ERROR', 'No se pudo conectar con el proveedor de IA.');
+  assert.equal(calls, 1);
+  assert.equal(signal.aborted, false);
+});
 
 test('sanitizes network errors and uses only the caller’s cancellation signal', async () => {
   const controller = new AbortController();
@@ -217,7 +234,7 @@ test('sanitizes network errors and uses only the caller’s cancellation signal'
     fetchImpl: async (_url, { signal }) => {
       calls += 1;
       assert.equal(signal, controller.signal);
-      return { ok: true, json: async () => {
+      return { ok: true, text: async () => {
         controller.abort(new Error(`${privateBody} ${geminiKey}`));
         throw controller.signal.reason;
       } };

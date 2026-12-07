@@ -98,6 +98,7 @@ async function requestAiText(options) {
   const { url, auth, body } = adapter.request(model, apiKey, copyMessages(messages));
   checkAbort(signal);
   let response;
+  let bodyText;
   try {
     response = await fetchImpl(url, {
       method: 'POST',
@@ -106,6 +107,7 @@ async function requestAiText(options) {
       headers: { 'Content-Type': 'application/json', ...auth },
       body: JSON.stringify(body),
     });
+    if (response?.ok === true) bodyText = await response.text();
   } catch {
     checkAbort(signal);
     throw providerError('NETWORK_ERROR', 'No se pudo conectar con el proveedor de IA.');
@@ -119,7 +121,7 @@ async function requestAiText(options) {
 
   let text;
   try {
-    if (response?.ok === true) text = adapter.readText(await response.json());
+    if (bodyText !== undefined) text = adapter.readText(JSON.parse(bodyText));
   } catch {
     // Do not forward parse errors: their messages can include the raw body.
   }
