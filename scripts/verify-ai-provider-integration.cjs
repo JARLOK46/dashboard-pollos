@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -49,12 +50,15 @@ async function harness(t, { legacy = false, settings = [] } = {}) {
     },
     unlinkSync: (filename) => (checkFile(filename, 'clear'), files.delete(filename)),
   };
-  const state = { available: true, backend: 'dpapi', error: null, calls: [], reply: proposal };
+  const state = { available: true, backend: 'dpapi', error: null, calls: [], reply: proposal, decrypts: 0 };
   const safeStorage = {
     isEncryptionAvailable: () => state.available,
     getSelectedStorageBackend: () => state.backend,
     encryptString: (key) => Buffer.from(key.split('').reverse().join('')),
-    decryptString: (buffer) => buffer.toString().split('').reverse().join(''),
+    decryptString(buffer) {
+      state.decrypts += 1;
+      return buffer.toString().split('').reverse().join('');
+    },
   };
   const fetch = async (url, options) => {
     state.calls.push({ url, options, body: JSON.parse(options.body) });
@@ -141,7 +145,7 @@ for (const legacy of [false, true]) {
     const { api, login, state, untouchedLegacy } = await harness(t, { legacy });
     await login();
     assert.deepEqual(await api.ai.getConfig(), {
-      provider: 'gemini', model: geminiModel, configured: false, safeStorageAvailable: true,
+      provider: 'gemini', model: geminiModel, stored: false, configured: false, safeStorageAvailable: true,
       providers: [
         { id: 'gemini', label: 'Google AI Studio', models: [geminiModel] },
         { id: 'groq', label: 'Groq Cloud', models: groqModels },
@@ -288,6 +292,67 @@ test('encryption unavailable and provider failures fail closed without fallback 
 
 const renderer = source('src/main.tsx');
 const component = (name) => renderer.split(`\nfunction ${name}(`)[1].split(/\nfunction /)[0];
+test('a stored active key can be cleared without secure storage or reading any key', async (t) => {
+  const { api, login, state, fileOps, untouchedLegacy } = await harness(t, { legacy: true });
+  assert.equal(await login(), true);
+  const gemini = await api.ai.setKey('gemini', geminiKey);
+  await api.ai.selectProvider('groq');
+  await api.ai.setKey('groq', groqKey);
+  const activeFile = fileOps.findLast(([op]) => op === 'write')[1];
+
+  state.available = false;
+  const { provider, model, stored, configured, safeStorageAvailable } = await api.ai.getConfig();
+  assert.deepEqual({ provider, model, configured, safeStorageAvailable }, {
+    provider: 'groq', model: groqModels[0], configured: false, safeStorageAvailable: false,
+  });
+  const before = fileOps.slice();
+  await assert.rejects(api.ai.setKey('groq', 'synthetic-other-key'), { message: storageError });
+  await assert.rejects(api.ai.analyze('Hoy'), { message: storageError });
+  assert.deepEqual(fileOps, before);
+  const cleared = await api.ai.clearKey('groq').catch((cause) => ({ error: cause.message }));
+  assert.deepEqual({ stored, cleared }, {
+    stored: true, cleared: { ...gemini, provider: 'groq', model: groqModels[0], stored: false, configured: false, safeStorageAvailable: false },
+  });
+  assert.deepEqual(await api.ai.clearKey('groq'), cleared, 'clearing the missing slot is idempotent');
+  const clearOps = fileOps.slice(before.length);
+  assert.ok(clearOps.every(([, filename]) => filename === activeFile));
+  assert.deepEqual(clearOps.filter(([op]) => op !== 'exists' && op !== 'stat'), [['clear', activeFile]]);
+  assert.equal(state.decrypts, 0);
+  assert.equal(state.calls.length, 0);
+  assert.equal(untouchedLegacy(), true);
+
+  state.available = true;
+  assert.deepEqual(await api.ai.getConfig(), { ...cleared, safeStorageAvailable: true });
+  assert.deepEqual(await api.ai.selectProvider('gemini'), { ...gemini, stored: true, configured: true });
+});
+
+test('Settings labels stored-but-unusable keys and keeps the delete button available', () => {
+  const settings = component('Settings').split('<h2>IA</h2>')[1].split('<h2>Seguridad</h2>')[0];
+  assert.match(settings, /aiConfig\.stored\s*\?\s*'○ Guardada, no disponible'/);
+  assert.match(settings, /\{aiConfig\?\.stored && \(\s*<button\s+type="button"\s+className="secondary-button"\s+disabled=\{aiBusy\}\s+onClick=\{removeAiKey\}\s*>\s*Eliminar clave/);
+});
+
+test('the existing user-facing error script preserves its exact successful CLI contract', () => {
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'verify-user-facing-errors.cjs')], {
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.deepEqual([result.status, result.stderr, result.stdout], [
+    0, '', 'User-facing error normalization passed (6 behavior and coverage checks).\n',
+  ]);
+});
+
+for (const [scenario, message] of [
+  ['provider authentication failed', 'El proveedor de IA no aceptó la clave de API.'],
+  ['provider key is missing', missingKey],
+]) {
+  test(`user-facing AI errors preserve the exact message when ${scenario}`, () => {
+    const helper = stripTypeScriptTypes(source('src/error-messages.ts').replace('export function', 'function'));
+    const normalize = vm.runInNewContext(helper + '\nuserFacingError', { Error });
+    const cause = new Error(`Error invoking remote method 'ai:analyze': Error: ${message}`);
+    assert.equal(normalize(cause, 'No se pudo conectar.'), message);
+  });
+}
+
 const preview = component('ExpenseToolPreview');
 const submitSource = preview.slice(preview.indexOf('  const submit = async'), preview.indexOf('  const title ='));
 const confirmAction = stripTypeScriptTypes(`(function ({ draft, toolCall, messageId, sessionId, onStatus, refresh }) {

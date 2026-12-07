@@ -52,7 +52,6 @@ function saveApiKey(provider, key) {
 
 function clearApiKey(provider) {
   const filename = keyPath(provider);
-  requireAvailable();
   try {
     if (fs.existsSync(filename)) fs.unlinkSync(filename);
   } catch {
@@ -63,7 +62,8 @@ function clearApiKey(provider) {
 function getStatus(provider) {
   const filename = keyPath(provider);
   const safeStorageAvailable = isSecureStorageAvailable();
-  return { configured: safeStorageAvailable && hasApiKey(filename), safeStorageAvailable };
+  const stored = fs.existsSync(filename);
+  return { stored, configured: safeStorageAvailable && stored && hasApiKey(filename), safeStorageAvailable };
 }
 
 function getApiKey(provider) {

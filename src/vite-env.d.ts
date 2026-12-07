@@ -26,6 +26,7 @@ type AiProviderId = 'gemini' | 'groq';
 type AiConfig = {
   provider: AiProviderId;
   model: string;
+  stored: boolean;
   configured: boolean;
   safeStorageAvailable: boolean;
   providers: ReadonlyArray<{ id: AiProviderId; label: string; models: readonly string[] }>;

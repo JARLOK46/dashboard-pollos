@@ -3851,7 +3851,11 @@ function Settings({
         <div className="about-row">
           <span>Estado de la clave</span>
           <b className={aiConfig?.configured ? 'status-label' : 'muted'}>
-            {aiConfig ? (aiConfig.configured ? '● Configurada' : '○ No configurada') : '—'}
+            {aiConfig
+              ? aiConfig.configured
+                ? '● Configurada'
+                : aiConfig.stored ? '○ Guardada, no disponible' : '○ No configurada'
+              : '—'}
           </b>
         </div>
         <label>
@@ -3889,7 +3893,7 @@ function Settings({
           >
             Guardar clave
           </button>
-          {aiConfig?.configured && (
+          {aiConfig?.stored && (
             <button
               type="button"
               className="secondary-button"
