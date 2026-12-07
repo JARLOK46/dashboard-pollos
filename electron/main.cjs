@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const database = require('./database.cjs');
 const credentials = require('./credentials.cjs');
+const { getAiProvider, listAiProviders, requestAiText } = require('./ai-providers.cjs');
 const XLSX = require('xlsx');
 const { buildWorkbook } = require('../scripts/export-report.cjs');
 
@@ -16,7 +17,6 @@ const AI_LIMITS = {
   contextMessages: 8,
   contextChars: 6000,
 };
-const OLLAMA_URL = 'https://ollama.com/api/chat';
 function sanitizeSnapshot(value) {
   if (Array.isArray(value)) return value.map(sanitizeSnapshot);
   if (!value || typeof value !== 'object') return value;
@@ -261,14 +261,29 @@ function parseAiResponse(text, currency) {
     return fallback;
   }
 }
-async function analyzeWithOllama(question, history = [], mode = 'question') {
+function getAiConfig(settings = database.getAiSettings()) {
+  return {
+    ...settings,
+    ...credentials.getStatus(settings.provider),
+    providers: listAiProviders(),
+  };
+}
+
+function requireActiveAiProvider(provider) {
+  if (!getAiProvider(provider)) throw new Error('El proveedor de IA seleccionado no es válido.');
+  const settings = database.getAiSettings();
+  if (provider !== settings.provider)
+    throw new Error('El proveedor de IA activo cambió. Volvé a seleccionarlo en Configuración → IA.');
+  return settings;
+}
+
+async function analyzeWithProvider(question, history = [], mode = 'question') {
   if (typeof question !== 'string' || !question.trim())
     throw new Error('La pregunta es obligatoria.');
   if (question.trim().length > AI_LIMITS.question)
     throw new Error('La pregunta es demasiado larga.');
-  const settings = database.getOllamaSettings();
-  if (!settings.model) throw new Error('El modelo seleccionado no es válido.');
-  const key = credentials.getApiKey();
+  const { provider, model } = database.getAiSettings();
+  const apiKey = credentials.getApiKey(provider);
   const snapshot = buildAiSnapshot();
   const outputContract = `Devolvé JSON válido (sin markdown) con esta forma: {"summary":"respuesta breve en español","period":"período analizado","source":"fuente de datos","metrics":[{"label":"nombre","value":"importe completo o valor","detail":"opcional"}],"toolCall":null}. Solo podés proponer, nunca ejecutar, toolCall para una acción explícitamente solicitada: gasto {"name":"create_expense","arguments":{"description":"texto","amountCents":5000,"category":"insumos|servicios|personal|other"}}, retiro {"name":"cash_withdrawal","arguments":{"reason":"texto","amountCents":15000}}, ajuste de stock {"name":"stock_adjustment","arguments":{"productId":1,"quantityDelta":-2,"reason":"texto"}} o producto {"name":"create_product","arguments":{"name":"texto","description":"texto","priceCents":15000,"costCents":5000,"stock":10}} o anulación de venta {"name":"void_sale","arguments":{"saleId":123,"reason":"motivo claro"}}. Para pedidos de reporte diario, usá los datos de reporte ya presentes en ventas, gastos, retiros, caja, ganancia bruta y alertas, y expresá una respuesta estructurada con métricas claras; el reporte es solo de lectura y nunca requiere confirmación. Todos los campos son estrictos (importes enteros en unidades completas de COP, IDs positivos, texto acotado). Nunca ejecutes herramientas ni afirmes que registraste nada: toolCall es únicamente una propuesta explícita pendiente de confirmación humana. Para cualquier otra consulta, toolCall debe ser null. Si no podés cumplirlo, respondé texto plano. Los importes del snapshot, de las respuestas y de los argumentos monetarios de toolCall son unidades completas de ${snapshot.moneda}; no conviertas ni dividas por 100 (por ejemplo, ${snapshot.moneda} 5000 -> amountCents 5000 y ${snapshot.moneda} 15000 -> priceCents 15000).`;
   const boundedHistory = Array.isArray(history)
@@ -289,40 +304,19 @@ async function analyzeWithOllama(question, history = [], mode = 'question') {
   // Cloud models, especially larger variants, may need more than 30 seconds to start and generate a response.
   const timer = setTimeout(() => controller.abort(), 120000);
   try {
-    const response = await fetch(OLLAMA_URL, {
-      method: 'POST',
+    const text = await requestAiText({
+      provider,
+      model,
+      apiKey,
+      messages: [...boundedHistory, { role: 'user', content: fullPrompt }],
       signal: controller.signal,
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: settings.model,
-        messages: [...boundedHistory, { role: 'user', content: fullPrompt }],
-        stream: false,
-      }),
     });
-    if (!response.ok)
-      throw new Error(`Ollama Cloud rechazó la solicitud (HTTP ${response.status}).`);
-    const payload = await response.json();
-    const text = payload?.message?.content;
-    if (typeof text !== 'string' || !text.trim())
-      throw new Error('Ollama Cloud devolvió una respuesta inválida.');
     return {
       ...parseAiResponse(text, snapshot.moneda),
       rawText: text.trim(),
       timestamp: new Date().toISOString(),
-      model: settings.model,
+      model,
     };
-  } catch (error) {
-    if (error?.name === 'AbortError')
-      throw new Error(
-        'Ollama Cloud tardó más de 2 minutos en responder. Probá con un modelo más liviano como gpt-oss:20b o revisá tu conexión.',
-      );
-    if (
-      error?.message?.startsWith('Ollama Cloud') ||
-      error?.message?.startsWith('La consulta') ||
-      error?.message?.startsWith('Ollama Cloud devolvió')
-    )
-      throw error;
-    throw new Error('No se pudo conectar con Ollama Cloud.');
   } finally {
     clearTimeout(timer);
   }
@@ -544,23 +538,27 @@ function registerIpc() {
   protectedHandle('ai:messages:claim', (_event, input) => database.claimAiMessage(input));
   protectedHandle('ai:messages:complete', (_event, input) => database.completeAiMessage(input));
   protectedHandle('ai:messages:cancel', (_event, input) => database.cancelAiMessage(input));
-  protectedHandle('ai:get-config', () => ({
-    ...database.getOllamaSettings(),
-    ...credentials.getStatus(),
-  }));
-  protectedHandle('ai:set-key', (_event, key) => {
-    const result = credentials.saveApiKey(key);
-    database.updateOllamaConfigured(true);
-    return { ...database.getOllamaSettings(), ...result };
+  protectedHandle('ai:get-config', () => getAiConfig());
+  protectedHandle('ai:select-provider', (_event, provider) =>
+    getAiConfig(database.selectAiProvider(provider)),
+  );
+  protectedHandle('ai:set-key', (_event, provider, key) => {
+    const settings = requireActiveAiProvider(provider);
+    credentials.saveApiKey(provider, key);
+    return getAiConfig(settings);
   });
-  protectedHandle('ai:clear-key', () => {
-    const result = credentials.clearApiKey();
-    database.updateOllamaConfigured(false);
-    return { ...database.getOllamaSettings(), ...result };
+  protectedHandle('ai:clear-key', (_event, provider) => {
+    const settings = requireActiveAiProvider(provider);
+    credentials.clearApiKey(provider);
+    return getAiConfig(settings);
   });
-  protectedHandle('ai:save-model', (_event, model) => database.saveOllamaModel(model));
+  protectedHandle('ai:save-model', (_event, provider, model) => {
+    const settings = requireActiveAiProvider(provider);
+    database.saveAiModel(provider, model);
+    return getAiConfig({ ...settings, model });
+  });
   protectedHandle('ai:analyze', (_event, question, history, mode) =>
-    analyzeWithOllama(question, history, mode),
+    analyzeWithProvider(question, history, mode),
   );
   ipcMain.handle('auth:login', (event, input) => {
     const window = getApplicationWindow(event);

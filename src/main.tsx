@@ -126,14 +126,6 @@ type AutomaticBackupStatus = {
   lastTrigger: string | null;
 };
 type CashRegisterUiStatus = 'loading' | 'open' | 'closed' | 'not-opened' | 'unavailable';
-const OLLAMA_MODELS = [
-  { id: 'gpt-oss:20b', label: 'GPT OSS 20B' },
-  { id: 'gpt-oss:120b', label: 'GPT OSS 120B' },
-  { id: 'gemma4:31b', label: 'Gemma 4 31B' },
-  { id: 'nemotron-3-nano:30b', label: 'Nemotron 3 Nano 30B' },
-  { id: 'nemotron-3-super', label: 'Nemotron 3 Super' },
-  { id: 'nemotron-3-ultra', label: 'Nemotron 3 Ultra' },
-];
 type DashboardAlert = {
   id: string;
   severity: 'critical' | 'warning' | 'info';
@@ -901,7 +893,6 @@ function AIChat({ visible = true, refresh }: { visible?: boolean; refresh: () =>
   const [activeId, setActiveId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [configured, setConfigured] = useState<boolean | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<AiConversation | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -1230,9 +1221,7 @@ function AIChat({ visible = true, refresh }: { visible?: boolean; refresh: () =>
             )}
             {error && (
               <p className="ai-error" role="alert">
-                {configured === false
-                  ? 'La clave de Ollama Cloud no está configurada. Podés agregarla en Configuración → IA.'
-                  : error}
+                {error}
               </p>
             )}
           </div>
@@ -3620,11 +3609,8 @@ function Settings({
   onFontScaleChange: (scale: number) => void;
 }) {
   const [form, setForm] = useState(settings);
-  const [aiConfig, setAiConfig] = useState<{
-    model: string;
-    configured: boolean;
-    safeStorageAvailable: boolean;
-  }>({ model: OLLAMA_MODELS[0].id, configured: false, safeStorageAvailable: false });
+  const [aiConfig, setAiConfig] = useState<Awaited<ReturnType<Window['salesApi']['ai']['getConfig']>> | null>(null);
+  const activeProvider = aiConfig?.providers.find(({ id }) => id === aiConfig.provider);
   const [apiKey, setApiKey] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -3638,48 +3624,65 @@ function Settings({
     window.salesApi.database.automaticStatus().then(setAutomaticBackup).catch(() => undefined);
   }, []);
   useEffect(() => {
-    window.salesApi.ai.getConfig().then(setAiConfig);
+    window.salesApi.ai.getConfig().then(setAiConfig).catch((cause) =>
+      setError(userFacingError(cause, 'No se pudo cargar la configuración de IA.')),
+    );
   }, []);
-  const saveAiKey = async () => {
+  const changeAiConfig = async (
+    update: () => ReturnType<Window['salesApi']['ai']['getConfig']>,
+    success: string,
+    fallback: string,
+  ) => {
     setAiBusy(true);
     try {
-      if (!apiKey.trim()) throw new Error('Ingresá una clave de API.');
-      await window.salesApi.ai.setKey(apiKey);
+      setAiConfig(await update());
+      setMessage(success);
+      setError('');
+    } catch (cause) {
+      setMessage('');
+      setError(userFacingError(cause, fallback));
+      const current = await window.salesApi.ai.getConfig().catch(() => null);
+      setAiConfig(current);
       setApiKey('');
-      setAiConfig(await window.salesApi.ai.getConfig());
-      setMessage('Clave de Ollama Cloud guardada de forma segura.');
-      setError('');
-    } catch (error) {
-      setMessage('');
-      setError(userFacingError(error, 'No se pudo guardar la clave.'));
     } finally {
       setAiBusy(false);
     }
   };
-  const removeAiKey = async () => {
-    setAiBusy(true);
-    try {
-      await window.salesApi.ai.clearKey();
-      setAiConfig(await window.salesApi.ai.getConfig());
-      setMessage('Clave de Ollama Cloud eliminada.');
-      setError('');
-    } catch (error) {
-      setMessage('');
-      setError(userFacingError(error, 'No se pudo eliminar la clave.'));
-    } finally {
-      setAiBusy(false);
-    }
+  const selectAiProvider = (id: string) => {
+    const provider = aiConfig?.providers.find((item) => item.id === id);
+    if (!provider) return;
+    setApiKey('');
+    return changeAiConfig(
+      () => window.salesApi.ai.selectProvider(provider.id),
+      'Proveedor de IA guardado.',
+      'No se pudo cambiar el proveedor de IA.',
+    );
   };
-  const saveAiModel = async (model: string) => {
-    try {
-      const saved = await window.salesApi.ai.saveModel(model);
-      setAiConfig((previous) => ({ ...previous, ...saved }));
-      setMessage('Modelo guardado.');
-      setError('');
-    } catch (error) {
-      setMessage('');
-      setError(userFacingError(error, 'No se pudo guardar el modelo.'));
-    }
+  const saveAiKey = () => {
+    if (!aiConfig) return;
+    setApiKey('');
+    return changeAiConfig(
+      () => window.salesApi.ai.setKey(aiConfig.provider, apiKey),
+      'Clave de API guardada de forma segura.',
+      'No se pudo guardar la clave.',
+    );
+  };
+  const removeAiKey = () => {
+    if (!aiConfig) return;
+    setApiKey('');
+    return changeAiConfig(
+      () => window.salesApi.ai.clearKey(aiConfig.provider),
+      'Clave de API eliminada.',
+      'No se pudo eliminar la clave.',
+    );
+  };
+  const saveAiModel = (model: string) => {
+    if (!aiConfig) return;
+    return changeAiConfig(
+      () => window.salesApi.ai.saveModel(aiConfig.provider, model),
+      'Modelo guardado.',
+      'No se pudo guardar el modelo.',
+    );
   };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3829,14 +3832,26 @@ function Settings({
       <div className="panel settings-card">
         <div className="panel-heading">
           <div>
-            <h2>IA · Ollama Cloud</h2>
-            <p>La clave se cifra y se guarda solo en este equipo.</p>
+            <h2>IA</h2>
+            <p>Tu consulta y un contexto limitado del negocio se envían solo al proveedor seleccionado.</p>
+            <p>Creá una clave de API en {activeProvider?.label ?? 'el servicio elegido'} y pegala acá. Se cifra y se guarda solo en este equipo.</p>
           </div>
         </div>
+        <label>
+          Proveedor activo
+          <select
+            value={aiConfig?.provider ?? ''}
+            disabled={aiBusy || !aiConfig}
+            onChange={(e) => selectAiProvider(e.target.value)}
+          >
+            {!aiConfig && <option value="">Sin selección</option>}
+            {aiConfig?.providers.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
         <div className="about-row">
-          <span>Estado</span>
-          <b className={aiConfig.configured ? 'status-label' : 'muted'}>
-            {aiConfig.configured ? '● Configurada' : '○ No configurada'}
+          <span>Estado de la clave</span>
+          <b className={aiConfig?.configured ? 'status-label' : 'muted'}>
+            {aiConfig ? (aiConfig.configured ? '● Configurada' : '○ No configurada') : '—'}
           </b>
         </div>
         <label>
@@ -3845,21 +3860,22 @@ function Settings({
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder={aiConfig.configured ? '••••••••••••' : 'Pegá tu clave de Ollama Cloud'}
+            placeholder={aiConfig?.configured ? '••••••••••••' : 'Pegá la clave del proveedor activo'}
             autoComplete="off"
+            disabled={aiBusy || !aiConfig?.safeStorageAvailable}
           />
         </label>
-        {!aiConfig.safeStorageAvailable && (
+        {aiConfig && !aiConfig.safeStorageAvailable && (
           <p className="form-error">
-            El almacenamiento seguro no está disponible. No se puede guardar la clave.
+            El almacenamiento seguro no está disponible. No se puede guardar ni usar la clave.
           </p>
         )}
         <label>
           Modelo
-          <select value={aiConfig.model} onChange={(e) => saveAiModel(e.target.value)}>
-            {OLLAMA_MODELS.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.label}
+          <select value={aiConfig?.model ?? ''} disabled={aiBusy || !aiConfig} onChange={(e) => saveAiModel(e.target.value)}>
+            {activeProvider?.models.map((model) => (
+              <option key={model} value={model}>
+                {model}
               </option>
             ))}
           </select>
@@ -3868,12 +3884,12 @@ function Settings({
           <button
             type="button"
             className="primary-button"
-            disabled={aiBusy || !aiConfig.safeStorageAvailable}
+            disabled={aiBusy || !aiConfig?.safeStorageAvailable || !apiKey.trim()}
             onClick={saveAiKey}
           >
             Guardar clave
           </button>
-          {aiConfig.configured && (
+          {aiConfig?.configured && (
             <button
               type="button"
               className="secondary-button"

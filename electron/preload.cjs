@@ -70,9 +70,10 @@ contextBridge.exposeInMainWorld('salesApi', {
       cancel: (input) => ipcRenderer.invoke('ai:messages:cancel', input),
     },
     getConfig: () => ipcRenderer.invoke('ai:get-config'),
-    setKey: (key) => ipcRenderer.invoke('ai:set-key', key),
-    clearKey: () => ipcRenderer.invoke('ai:clear-key'),
-    saveModel: (model) => ipcRenderer.invoke('ai:save-model', model),
+    selectProvider: (provider) => ipcRenderer.invoke('ai:select-provider', provider),
+    setKey: (provider, key) => ipcRenderer.invoke('ai:set-key', provider, key),
+    clearKey: (provider) => ipcRenderer.invoke('ai:clear-key', provider),
+    saveModel: (provider, model) => ipcRenderer.invoke('ai:save-model', provider, model),
     analyze: (question, history, mode) => ipcRenderer.invoke('ai:analyze', question, history, mode),
   },
   auth: {

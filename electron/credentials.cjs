@@ -2,57 +2,80 @@ const { app, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const KEY_FILE = 'ollama-cloud-key.bin';
+const keyFiles = new Map([
+  ['gemini', 'google-ai-studio-key.bin'],
+  ['groq', 'groq-cloud-key.bin'],
+]);
 
-function keyPath() {
-  return path.join(app.getPath('userData'), KEY_FILE);
+function keyPath(provider) {
+  const filename = keyFiles.get(provider);
+  if (!filename) throw new Error('El proveedor de IA seleccionado no es válido.');
+  return path.join(app.getPath('userData'), filename);
 }
+
+function isSecureStorageAvailable() {
+  return safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
+}
+
 function requireAvailable() {
-  if (!safeStorage.isEncryptionAvailable())
+  if (!isSecureStorageAvailable())
     throw new Error('El almacenamiento seguro no está disponible en este equipo.');
 }
+
 function validateKey(key) {
-  if (typeof key !== 'string') throw new Error('La clave de API no es válida.');
-  const value = key.trim();
-  if (value.length < 10 || value.length > 512 || /\s/.test(value))
-    throw new Error('La clave de API no es válida.');
+  const value = typeof key === 'string' ? key.trim() : '';
+  if (value.length < 10 || value.length > 512 || /[^\x21-\x7e]/.test(value))
+    throw new Error('La clave de API del proveedor de IA no es válida.');
   return value;
 }
-function hasApiKey() {
+
+function hasApiKey(filename) {
   try {
-    return fs.existsSync(keyPath()) && fs.statSync(keyPath()).size > 0;
+    return fs.existsSync(filename) && fs.statSync(filename).size > 0;
   } catch {
     return false;
   }
 }
-function saveApiKey(key) {
+
+function saveApiKey(provider, key) {
+  const filename = keyPath(provider);
+  const value = validateKey(key);
   requireAvailable();
-  const encrypted = safeStorage.encryptString(validateKey(key));
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  fs.writeFileSync(keyPath(), encrypted, { mode: 0o600 });
-  return { configured: true };
-}
-function clearApiKey() {
   try {
-    if (fs.existsSync(keyPath())) fs.unlinkSync(keyPath());
+    const encrypted = safeStorage.encryptString(value);
+    fs.mkdirSync(path.dirname(filename), { recursive: true });
+    fs.writeFileSync(filename, encrypted, { mode: 0o600 });
+  } catch {
+    throw new Error('No se pudo guardar la clave de API de forma segura.');
+  }
+}
+
+function clearApiKey(provider) {
+  const filename = keyPath(provider);
+  requireAvailable();
+  try {
+    if (fs.existsSync(filename)) fs.unlinkSync(filename);
   } catch {
     throw new Error('No se pudo eliminar la clave de API.');
   }
-  return { configured: false };
 }
-function getStatus() {
-  return { configured: hasApiKey(), safeStorageAvailable: safeStorage.isEncryptionAvailable() };
+
+function getStatus(provider) {
+  const filename = keyPath(provider);
+  const safeStorageAvailable = isSecureStorageAvailable();
+  return { configured: safeStorageAvailable && hasApiKey(filename), safeStorageAvailable };
 }
-function getApiKey() {
+
+function getApiKey(provider) {
+  const filename = keyPath(provider);
   requireAvailable();
-  if (!hasApiKey()) throw new Error('No hay una clave de API de Ollama Cloud configurada.');
+  if (!hasApiKey(filename))
+    throw new Error('Configurá la clave de API del proveedor activo en Configuración → IA.');
   try {
-    const encrypted = fs.readFileSync(keyPath());
-    const key = safeStorage.decryptString(encrypted);
-    return validateKey(key);
-  } catch (error) {
-    if (error?.message?.includes('No hay una clave')) throw error;
+    return validateKey(safeStorage.decryptString(fs.readFileSync(filename)));
+  } catch {
     throw new Error('No se pudo leer la clave de API almacenada de forma segura.');
   }
 }
+
 module.exports = { saveApiKey, clearApiKey, getStatus, getApiKey };

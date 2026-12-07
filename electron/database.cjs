@@ -3,6 +3,7 @@ const { app } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { getAiProvider, listAiProviders } = require('./ai-providers.cjs');
 
 const DEFAULT_ADMIN_EMAIL = 'admin@gmail.com';
 const DEFAULT_ADMIN_PASSWORD = 'admin123*';
@@ -11,14 +12,6 @@ const SCHEMA_VERSION = 7;
 const AUTOMATIC_BACKUP_RETENTION = 1;
 const AUTOMATIC_BACKUP_PREFIX = 'pollo-caja-auto-';
 const AUTOMATIC_BACKUP_FILENAME = 'automatic-latest.sqlite';
-const OLLAMA_MODELS = [
-  'gpt-oss:20b',
-  'gpt-oss:120b',
-  'gemma4:31b',
-  'nemotron-3-nano:30b',
-  'nemotron-3-super',
-  'nemotron-3-ultra',
-];
 const REQUIRED_TABLES = [
   'products',
   'sales',
@@ -1501,34 +1494,40 @@ function getSettings() {
   };
 }
 
-function getOllamaSettings() {
-  const rows = getDatabase()
-    .prepare("SELECT key, value FROM settings WHERE key IN ('ollamaModel', 'ollamaConfigured')")
-    .all();
-  const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
-  return {
-    model: OLLAMA_MODELS.includes(values.ollamaModel) ? values.ollamaModel : OLLAMA_MODELS[0],
-    configured: values.ollamaConfigured === '1',
-  };
+function readAiSettings(read, provider) {
+  if (!provider) throw new Error('El proveedor de IA seleccionado no es válido.');
+  const model = read.get(`aiModel.${provider.id}`)?.value ?? provider.models[0];
+  if (!provider.models.includes(model))
+    throw new Error('El modelo seleccionado no es válido para este proveedor de IA.');
+  return { provider: provider.id, model };
 }
 
-function saveOllamaModel(model) {
-  if (typeof model !== 'string' || !OLLAMA_MODELS.includes(model))
-    throw new Error('El modelo seleccionado no es válido.');
+function getAiSettings() {
+  const read = getDatabase().prepare('SELECT value FROM settings WHERE key = ?');
+  const storedProvider = read.get('aiProvider');
+  const provider = storedProvider ? getAiProvider(storedProvider.value) : listAiProviders()[0];
+  return readAiSettings(read, provider);
+}
+
+function saveAiSetting(key, value) {
   getDatabase()
     .prepare(
       'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     )
-    .run('ollamaModel', model);
-  return getOllamaSettings();
+    .run(key, value);
 }
 
-function updateOllamaConfigured(configured) {
-  getDatabase()
-    .prepare(
-      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run('ollamaConfigured', configured ? '1' : '0');
+function selectAiProvider(provider) {
+  const read = getDatabase().prepare('SELECT value FROM settings WHERE key = ?');
+  const settings = readAiSettings(read, getAiProvider(provider));
+  saveAiSetting('aiProvider', settings.provider);
+  return settings;
+}
+
+function saveAiModel(provider, model) {
+  if (!getAiProvider(provider)?.models.includes(model))
+    throw new Error('El modelo seleccionado no es válido para este proveedor de IA.');
+  saveAiSetting(`aiModel.${provider}`, model);
 }
 
 function updateSettings(input) {
@@ -1820,9 +1819,9 @@ module.exports = {
   getDashboardAlerts,
   getSettings,
   updateSettings,
-  getOllamaSettings,
-  saveOllamaModel,
-  updateOllamaConfigured,
+  getAiSettings,
+  selectAiProvider,
+  saveAiModel,
   authenticateAdmin,
   changeAdminPassword,
   openCashRegister,

@@ -22,6 +22,15 @@ type DailyReport = {
   sales: unknown[];
 };
 
+type AiProviderId = 'gemini' | 'groq';
+type AiConfig = {
+  provider: AiProviderId;
+  model: string;
+  configured: boolean;
+  safeStorageAvailable: boolean;
+  providers: ReadonlyArray<{ id: AiProviderId; label: string; models: readonly string[] }>;
+};
+
 type AiToolStatus = 'pending' | 'claimed' | 'completed' | 'failed' | 'cancelled';
 
 type AiToolCall =
@@ -293,10 +302,11 @@ declare global {
             toolCall?: AiToolCall | null;
           }): Promise<{ id: number; sessionId: string; title: string }>;
         };
-        getConfig(): Promise<{ model: string; configured: boolean; safeStorageAvailable: boolean }>;
-        setKey(key: string): Promise<unknown>;
-        clearKey(): Promise<unknown>;
-        saveModel(model: string): Promise<{ model: string; configured: boolean }>;
+        getConfig(): Promise<AiConfig>;
+        selectProvider(provider: AiProviderId): Promise<AiConfig>;
+        setKey(provider: AiProviderId, key: string): Promise<AiConfig>;
+        clearKey(provider: AiProviderId): Promise<AiConfig>;
+        saveModel(provider: AiProviderId, model: string): Promise<AiConfig>;
         analyze(
           question: string,
           history?: Array<{ role: 'user' | 'assistant'; content: string }>,
