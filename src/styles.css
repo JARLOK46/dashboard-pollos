@@ -3827,6 +3827,12 @@ body {
   border-color: #eadfd4;
   box-shadow: 0 8px 24px rgba(91, 58, 32, 0.06);
 }
+.diagnostics-panel + .content-grid {
+  margin-block-start: 20px;
+}
+.quick-panel .quick-heading {
+  margin-block-start: 16px;
+}
 .diagnostics-panel .panel-heading { align-items: center; }
 .diagnostics-panel .panel-heading h2 { color: #2f2b27; font-size: 15px; letter-spacing: -0.2px; }
 .diagnostics-panel .panel-heading p { max-width: 34rem; color: #81776d; line-height: 1.45; }
